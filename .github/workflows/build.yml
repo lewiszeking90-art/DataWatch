@@ -1,0 +1,55 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Accepter les licences Android
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Organiser les fichiers du projet
+        run: |
+          mkdir -p app/src/main/java/com/datawatch/app
+          mv *.java app/src/main/java/com/datawatch/app/
+          mv AndroidManifest.xml app/src/main/AndroidManifest.xml
+          mv app-build.gradle app/build.gradle
+          mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
+          mv ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          mv ic_launcher_background.xml ic_launcher_foreground.xml ic_logo.xml ic_stat.xml app/src/main/res/drawable/
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.5
+
+      - name: Compiler l'APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Renommer l'APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk DataWatch.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DataWatch-APK
+          path: DataWatch.apk
+
+      - name: Publier une release (APK téléchargeable directement)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: DataWatch v${{ github.run_number }}
+          files: DataWatch.apk
