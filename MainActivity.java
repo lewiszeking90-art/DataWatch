@@ -102,11 +102,9 @@ public class MainActivity extends Activity {
     private final TextView[] navLabels = new TextView[5];
 
     // Direct
-    private TextView statusPill, liveSpeed, liveApps, todayMobView, todayWifiView;
-    private TextView planValue, planCaption;
-    private View liveDot, planFill, planRest;
-    private LinearLayout permCard, liveBox, planTrack;
-    private Button planBtn;
+    private TextView statusPill, liveDown, liveUp, liveApps, todayMobView, todayWifiView;
+    private View liveDot;
+    private LinearLayout permCard, liveBox;
 
     // Historique
     private BarChart chart;
@@ -121,8 +119,6 @@ public class MainActivity extends Activity {
     // Réglages
     private Switch swMonitor, swAwake;
     private final TextView[] thrTabs = new TextView[4];
-    private TextView planSetting;
-    private View battRow;
 
     private static class Row {
         int uid;
@@ -137,7 +133,8 @@ public class MainActivity extends Activity {
     private final Runnable refreshLive = new Runnable() {
         @Override
         public void run() {
-            liveSpeed.setText(MonitorService.nowSpeed);
+            liveDown.setText(MonitorService.nowDown);
+            liveUp.setText(MonitorService.nowUp);
             liveApps.setText(MonitorService.nowApps);
             long m = MonitorService.todayMobB, w = MonitorService.todayWifiB;
             if (m > 0 || w > 0) {
@@ -173,11 +170,6 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("dw", MODE_PRIVATE);
         nsm = (NetworkStatsManager) getSystemService(Context.NETWORK_STATS_SERVICE);
         buildUi();
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
-        }
     }
 
     @Override
@@ -186,6 +178,7 @@ public class MainActivity extends Activity {
         boolean ok = Stats.hasAccess(this);
         if (ok && prefs.getBoolean("enabled", true)) startMonitor();
         refreshUi(ok);
+        obRefresh();
         lastLog = null;
         handler.post(refreshLive);
         if (pulse == null) {
@@ -198,7 +191,6 @@ public class MainActivity extends Activity {
         if (ok) {
             loadToday();
             loadTotals();
-            loadPlan();
             if (currentPage == 1) loadHistory();
         }
     }
@@ -471,7 +463,11 @@ public class MainActivity extends Activity {
         }
         frame.addView(nav, lp(MATCH, WRAP));
 
-        setContentView(frame);
+        rootStack = new FrameLayout(this);
+        rootStack.addView(frame, new FrameLayout.LayoutParams(MATCH, MATCH));
+        onboard = buildOnboard();
+        rootStack.addView(onboard, new FrameLayout.LayoutParams(MATCH, MATCH));
+        setContentView(rootStack);
         showPage(0);
     }
 
@@ -484,8 +480,7 @@ public class MainActivity extends Activity {
             navLabels[k].setTextColor(col);
         }
         if (!Stats.hasAccess(this)) return;
-        if (i == 0) loadPlan();
-        else if (i == 1) loadHistory();
+        if (i == 1) loadHistory();
         else if (i == 2) loadTotals();
         else if (i == 3) {
             loadFirewallApps();
@@ -536,9 +531,22 @@ public class MainActivity extends Activity {
         ll.setPadding(dp(8), 0, 0, 0);
         lh.addView(ll);
         live.addView(lh);
-        liveSpeed = tv("↓ 0 o/s   ↑ 0 o/s", 26, TXT, 2);
-        liveSpeed.setPadding(0, dp(10), 0, dp(2));
-        live.addView(liveSpeed);
+        LinearLayout speeds = row();
+        LinearLayout downCol = col();
+        TextView dl = tv("RÉCEPTION", 10, CYAN, 1);
+        dl.setLetterSpacing(0.12f);
+        downCol.addView(dl);
+        liveDown = tv("0 Ko/s", 26, TXT, 2);
+        downCol.addView(liveDown);
+        LinearLayout upCol = col();
+        TextView ul = tv("ENVOI", 10, ORANGE, 1);
+        ul.setLetterSpacing(0.12f);
+        upCol.addView(ul);
+        liveUp = tv("0 Ko/s", 26, TXT, 2);
+        upCol.addView(liveUp);
+        speeds.addView(downCol, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        speeds.addView(upCol, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        live.addView(speeds, lpm(MATCH, WRAP, 0, 12, 0, 4));
         liveApps = tv("En attente d'activité…", 14, MUTED, 0);
         live.addView(liveApps);
 
@@ -550,25 +558,6 @@ public class MainActivity extends Activity {
         ((LinearLayout.LayoutParams) two.getChildAt(0).getLayoutParams()).weight = 1f;
         ((LinearLayout.LayoutParams) two.getChildAt(1).getLayoutParams()).weight = 1f;
         c.addView(two, lpm(MATCH, WRAP, 0, 0, 0, 12));
-
-        LinearLayout plan = card(c);
-        plan.addView(label("FORFAIT MOBILE"));
-        planValue = tv("", 24, TXT, 2);
-        planValue.setPadding(0, dp(8), 0, dp(8));
-        plan.addView(planValue);
-        planTrack = row();
-        planTrack.setBackground(rounded(TRACK, 5));
-        planTrack.setClipToOutline(true);
-        planFill = block(GREEN);
-        planRest = new View(this);
-        planTrack.addView(planFill, new LinearLayout.LayoutParams(0, MATCH, 0.001f));
-        planTrack.addView(planRest, new LinearLayout.LayoutParams(0, MATCH, 1f));
-        plan.addView(planTrack, lp(MATCH, dp(10)));
-        planCaption = tv("", 12, MUTED, 0);
-        planCaption.setPadding(0, dp(8), 0, 0);
-        plan.addView(planCaption);
-        planBtn = ghost("Configurer mon forfait", v -> showPlanDialog());
-        plan.addView(planBtn, lpm(MATCH, WRAP, 0, 8, 0, 0));
 
         LinearLayout rec = card(c);
         rec.addView(label("ACTIVITÉ RÉCENTE"));
@@ -664,7 +653,7 @@ public class MainActivity extends Activity {
 
     private ScrollView buildSettingsPage() {
         LinearLayout c = pageBox();
-        c.addView(title("Réglages", "Surveillance, alertes et forfait"));
+        c.addView(title("Réglages", "Surveillance et alertes"));
 
         LinearLayout s1 = card(c);
         s1.addView(label("SURVEILLANCE"));
@@ -691,20 +680,6 @@ public class MainActivity extends Activity {
         });
         s1.addView(settingRow("Rester actif écran éteint",
                 "Plus fiable, mais consomme un peu plus de batterie", swAwake));
-        s1.addView(divider());
-
-        battRow = settingRow("Autoriser en arrière-plan",
-                "Empêche Android de couper la surveillance", tv("›", 22, MUTED, 0));
-        battRow.setOnClickListener(v -> {
-            try {
-                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-                i.setData(Uri.parse("package:" + getPackageName()));
-                startActivity(i);
-            } catch (Exception e) {
-                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
-            }
-        });
-        s1.addView(battRow);
 
         LinearLayout s2 = card(c);
         s2.addView(label("ALERTE DE FUITE"));
@@ -717,14 +692,6 @@ public class MainActivity extends Activity {
             refreshUi(Stats.hasAccess(this));
         }));
 
-        LinearLayout s3 = card(c);
-        s3.addView(label("FORFAIT MOBILE"));
-        planSetting = tv("", 13, MUTED, 0);
-        LinearLayout planRow = settingRow("Forfait mensuel", null, tv("›", 22, MUTED, 0));
-        ((LinearLayout) planRow.getChildAt(0)).addView(planSetting);
-        planRow.setOnClickListener(v -> showPlanDialog());
-        s3.addView(planRow);
-
         LinearLayout s4 = card(c);
         s4.addView(label("DONNÉES"));
         LinearLayout exp = settingRow("Exporter en CSV",
@@ -734,6 +701,17 @@ public class MainActivity extends Activity {
         s4.addView(divider());
         s4.addView(settingRow("Widget écran d'accueil",
                 "Appui long sur l'écran d'accueil, puis Widgets, puis DataWatch", null));
+
+        LinearLayout s5 = card(c);
+        s5.addView(label("AIDE"));
+        LinearLayout guide = settingRow("Revoir le guide de démarrage",
+                "Autorisations et alerte, pas à pas", tv("›", 22, MUTED, 0));
+        guide.setOnClickListener(v -> {
+            prefs.edit().putBoolean("onboarded", false).apply();
+            obStep = 0;
+            obRefresh();
+        });
+        s5.addView(guide);
 
         TextView foot = tv("DataWatch 2.0", 11, MUTED, 0);
         foot.setGravity(Gravity.CENTER);
@@ -773,15 +751,6 @@ public class MainActivity extends Activity {
         for (int i = 0; i < THR.length; i++) if (THR[i] == thr) sel = i;
         styleSeg(thrTabs, sel);
 
-        float gb = prefs.getFloat("plan_gb", 0f);
-        int day = prefs.getInt("plan_day", 1);
-        planSetting.setText(gb > 0
-                ? Stats.fmtGb(gb) + "  ·  renouvellement le " + day + " du mois"
-                : "Non défini");
-
-        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-        battRow.setVisibility(pm.isIgnoringBatteryOptimizations(getPackageName())
-                ? View.GONE : View.VISIBLE);
         refreshFirewallUi();
     }
 
@@ -841,85 +810,6 @@ public class MainActivity extends Activity {
                 todayWifiView.setText(Stats.fmt(fw));
             });
         });
-    }
-
-    // ------------------------------------------------------------ Forfait
-
-    private void loadPlan() {
-        final float gb = prefs.getFloat("plan_gb", 0f);
-        final int day = prefs.getInt("plan_day", 1);
-        if (gb <= 0 || !Stats.hasAccess(this)) {
-            renderPlan(0, gb, day);
-            return;
-        }
-        ex.execute(() -> {
-            long now = System.currentTimeMillis();
-            final long used = Stats.deviceTotal(nsm, ConnectivityManager.TYPE_MOBILE,
-                    Stats.cycleStart(day), now + 60000);
-            handler.post(() -> renderPlan(used, gb, day));
-        });
-    }
-
-    private void renderPlan(long used, float gb, int day) {
-        if (gb <= 0) {
-            planValue.setText("Non défini");
-            planCaption.setText("Indique ton forfait pour suivre ta consommation et recevoir une alerte à 80 %.");
-            planTrack.setVisibility(View.GONE);
-            planBtn.setVisibility(View.VISIBLE);
-            return;
-        }
-        planBtn.setVisibility(View.GONE);
-        planTrack.setVisibility(View.VISIBLE);
-        double limit = gb * 1024.0 * 1024.0 * 1024.0;
-        double pct = used / limit;
-        planValue.setText(Stats.fmt(used) + "  /  " + Stats.fmtGb(gb));
-        planFill.setBackgroundColor(pct >= 1 ? RED : pct >= 0.8 ? ORANGE : GREEN);
-        float f = (float) Math.min(1.0, pct);
-        planFill.setLayoutParams(new LinearLayout.LayoutParams(0, MATCH, Math.max(f, 0.001f)));
-        planRest.setLayoutParams(new LinearLayout.LayoutParams(0, MATCH, Math.max(1f - f, 0.001f)));
-        long left = Math.max(0, (long) limit - used);
-        long days = (long) Math.ceil((Stats.cycleEnd(day) - System.currentTimeMillis()) / 86400000.0);
-        planCaption.setText((int) (pct * 100) + " % utilisé  ·  reste " + Stats.fmt(left)
-                + "  ·  renouvellement dans " + days + " j");
-    }
-
-    private void showPlanDialog() {
-        LinearLayout box = col();
-        box.setPadding(dp(24), dp(8), dp(24), 0);
-        final EditText gb = new EditText(this);
-        gb.setHint("Forfait mensuel en Go (ex. 10)");
-        gb.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        float cur = prefs.getFloat("plan_gb", 0f);
-        if (cur > 0) gb.setText(cur == (int) cur ? String.valueOf((int) cur) : String.valueOf(cur));
-        final EditText day = new EditText(this);
-        day.setHint("Jour de renouvellement (1 à 28)");
-        day.setInputType(InputType.TYPE_CLASS_NUMBER);
-        day.setText(String.valueOf(prefs.getInt("plan_day", 1)));
-        box.addView(gb);
-        box.addView(day);
-
-        new AlertDialog.Builder(this)
-                .setTitle("Forfait mobile")
-                .setView(box)
-                .setPositiveButton("Enregistrer", (d, w) -> {
-                    try {
-                        float v = Float.parseFloat(gb.getText().toString().trim().replace(',', '.'));
-                        int dd = Integer.parseInt(day.getText().toString().trim());
-                        dd = Math.max(1, Math.min(28, dd));
-                        prefs.edit().putFloat("plan_gb", v).putInt("plan_day", dd).apply();
-                    } catch (Exception e) {
-                        toast("Valeur invalide");
-                    }
-                    refreshUi(Stats.hasAccess(this));
-                    loadPlan();
-                })
-                .setNeutralButton("Désactiver", (d, w) -> {
-                    prefs.edit().putFloat("plan_gb", 0f).apply();
-                    refreshUi(Stats.hasAccess(this));
-                    loadPlan();
-                })
-                .setNegativeButton("Annuler", null)
-                .show();
     }
 
     // ------------------------------------------------------------ Historique
@@ -1169,6 +1059,166 @@ public class MainActivity extends Activity {
         b.show();
     }
 
+
+
+    // ------------------------------------------------------------ Guide de démarrage
+
+    private FrameLayout rootStack;
+    private LinearLayout onboard, obDots, obThrBox;
+    private TextView obTitle, obText, obSkip;
+    private Button obPrimary;
+    private final TextView[] obThr = new TextView[4];
+    private int obStep = 0;
+
+    private boolean needsNotifPerm() {
+        return Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                != PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean batteryOk() {
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        return pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private LinearLayout buildOnboard() {
+        LinearLayout o = col();
+        o.setBackgroundColor(BG);
+        o.setGravity(Gravity.CENTER_HORIZONTAL);
+        o.setClickable(true);
+        o.setPadding(dp(28), dp(56), dp(28), dp(32));
+
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_logo);
+        logo.setBackground(rounded(0xFF0B1F3A, 22));
+        logo.setClipToOutline(true);
+        o.addView(logo, lpm(dp(84), dp(84), 0, 0, 0, 24));
+
+        obDots = row();
+        obDots.setGravity(Gravity.CENTER);
+        o.addView(obDots, lpm(WRAP, WRAP, 0, 0, 0, 24));
+
+        obTitle = tv("", 26, TXT, 2);
+        obTitle.setGravity(Gravity.CENTER);
+        o.addView(obTitle);
+
+        obText = tv("", 15, MUTED, 0);
+        obText.setGravity(Gravity.CENTER);
+        obText.setPadding(0, dp(12), 0, dp(20));
+        o.addView(obText);
+
+        obThrBox = col();
+        obThrBox.addView(segment(THR_NAMES, obThr, k -> {
+            prefs.edit().putInt("thr_mb", THR[k]).apply();
+            styleSeg(obThr, k);
+        }));
+        o.addView(obThrBox, lpm(MATCH, WRAP, 0, 0, 0, 16));
+
+        o.addView(new View(this), new LinearLayout.LayoutParams(MATCH, 0, 1f));
+
+        obPrimary = primary("", v -> obPrimaryClick());
+        o.addView(obPrimary, lpm(MATCH, dp(54), 0, 0, 0, 8));
+
+        obSkip = tv("Plus tard", 14, MUTED, 1);
+        obSkip.setGravity(Gravity.CENTER);
+        obSkip.setPadding(0, dp(12), 0, dp(12));
+        obSkip.setOnClickListener(v -> {
+            obStep++;
+            obRefresh();
+        });
+        o.addView(obSkip, lp(MATCH, WRAP));
+        return o;
+    }
+
+    private void obRefresh() {
+        if (onboard == null) return;
+        if (prefs.getBoolean("onboarded", false)) {
+            onboard.setVisibility(View.GONE);
+            return;
+        }
+        if (obStep == 0 && Stats.hasAccess(this)) obStep = 1;
+        if (obStep == 1 && !needsNotifPerm()) obStep = 2;
+        if (obStep == 2 && batteryOk()) obStep = 3;
+        if (obStep > 3) obStep = 3;
+        onboard.setVisibility(View.VISIBLE);
+
+        obDots.removeAllViews();
+        for (int k = 0; k < 4; k++) {
+            LinearLayout.LayoutParams dp8 = lp(dp(8), dp(8));
+            dp8.setMargins(dp(4), 0, dp(4), 0);
+            obDots.addView(dot(k <= obStep ? CYAN : TRACK, 8), dp8);
+        }
+        obThrBox.setVisibility(obStep == 3 ? View.VISIBLE : View.GONE);
+        obSkip.setVisibility(obStep == 1 || obStep == 2 ? View.VISIBLE : View.GONE);
+
+        if (obStep == 0) {
+            obTitle.setText("Autoriser l'accès à l'usage");
+            obText.setText("Android doit t'autoriser à voir quelle application utilise internet.\n\n"
+                    + "Touche le bouton, choisis DataWatch dans la liste, puis active "
+                    + "« Autoriser l'accès ».");
+            obPrimary.setText("Ouvrir les réglages");
+        } else if (obStep == 1) {
+            obTitle.setText("Recevoir les alertes");
+            obText.setText("Pour te prévenir quand une application consomme trop, DataWatch doit "
+                    + "pouvoir t'envoyer des notifications.");
+            obPrimary.setText("Autoriser les notifications");
+        } else if (obStep == 2) {
+            obTitle.setText("Rester actif en arrière-plan");
+            obText.setText("Pour surveiller même quand l'écran est éteint, Android ne doit pas "
+                    + "couper DataWatch.\n\nTouche le bouton, puis choisis « Autoriser ».");
+            obPrimary.setText("Autoriser");
+        } else {
+            obTitle.setText("Alerte de fuite");
+            obText.setText("Prévenir quand une application consomme plus que ce volume en 30 secondes.\n\n"
+                    + "Tu pourras le changer plus tard dans Réglages.");
+            int thr = prefs.getInt("thr_mb", 3);
+            int sel = 1;
+            for (int k = 0; k < THR.length; k++) if (THR[k] == thr) sel = k;
+            styleSeg(obThr, sel);
+            obPrimary.setText("Terminer");
+        }
+    }
+
+    private void obPrimaryClick() {
+        if (obStep == 0) {
+            try {
+                Intent i = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Exception e) {
+                startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+            }
+        } else if (obStep == 1) {
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+        } else if (obStep == 2) {
+            try {
+                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Exception e) {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            }
+        } else {
+            prefs.edit().putBoolean("onboarded", true).apply();
+            boolean ok = Stats.hasAccess(this);
+            if (ok && prefs.getBoolean("enabled", true)) startMonitor();
+            obRefresh();
+            refreshUi(ok);
+            if (ok) {
+                loadToday();
+                loadTotals();
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 1) {
+            if (obStep < 2) obStep = 2;
+            obRefresh();
+        }
+    }
 
     // ------------------------------------------------------------ Pare-feu
 

@@ -31,7 +31,9 @@ import java.util.Map;
 public class MonitorService extends Service {
 
     // Valeurs lues directement par l'écran et le widget (même processus)
-    static volatile String nowSpeed = "↓ 0 o/s   ↑ 0 o/s";
+    static volatile String nowSpeed = "Rec. 0 Ko/s  ·  Env. 0 Ko/s";
+    static volatile String nowDown = "0 Ko/s";
+    static volatile String nowUp = "0 Ko/s";
     static volatile String nowApps = "En attente d'activité…";
     static volatile String logText = "";
     static volatile long todayMobB = 0;
@@ -49,7 +51,6 @@ public class MonitorService extends Service {
     private static final long NOTIF_MS = 1000;
     private static final long SAVE_MS = 2000;
     private static final long WIDGET_MS = 5000;
-    private static final long PLAN_MS = 60000;
     private static final long WINDOW_MS = 30000;
     private static final long COOLDOWN_MS = 120000;
 
@@ -81,7 +82,7 @@ public class MonitorService extends Service {
     private final Map<Integer, LinkedList<long[]>> windows = new HashMap<>();
     private final Map<Integer, Long> lastAlert = new HashMap<>();
 
-    private long lastNotif = 0, lastSave = 0, lastWidget = 0, lastPlan = 0;
+    private long lastNotif = 0, lastSave = 0, lastWidget = 0;
     private boolean dirty = false;
     private String lastNotifTitle = "", lastNotifText = "";
 
@@ -142,7 +143,9 @@ public class MonitorService extends Service {
         if (thread != null) thread.quitSafely();
         releaseWakeLock();
         sp.edit().putString("log", logText).apply();
-        nowSpeed = "↓ 0 o/s   ↑ 0 o/s";
+        nowSpeed = "Rec. 0 Ko/s  ·  Env. 0 Ko/s";
+        nowDown = "0 Ko/s";
+        nowUp = "0 Ko/s";
         nowApps = "Surveillance arrêtée";
         DataWidget.push(this);
         super.onDestroy();
@@ -223,7 +226,9 @@ public class MonitorService extends Service {
             long dtx = Math.max(0, tx - prevTx);
             double dt = Math.max(1, now - prevTick) / 1000.0;
             delta = drx + dtx;
-            nowSpeed = "↓ " + Stats.fmt((long) (drx / dt)) + "/s   ↑ " + Stats.fmt((long) (dtx / dt)) + "/s";
+            nowDown = Stats.fmtSpeed((long) (drx / dt));
+            nowUp = Stats.fmtSpeed((long) (dtx / dt));
+            nowSpeed = "Rec. " + nowDown + "  ·  Env. " + nowUp;
             if (delta > 2048) lastActive = now;
         }
         prevRx = rx;
@@ -254,12 +259,6 @@ public class MonitorService extends Service {
         if (now - lastWidget >= WIDGET_MS) {
             DataWidget.push(this);
             lastWidget = now;
-        }
-
-        // 5) Forfait
-        if (now - lastPlan >= PLAN_MS) {
-            checkPlan(now);
-            lastPlan = now;
         }
 
         // 6) Sauvegarde du journal
@@ -355,25 +354,6 @@ public class MonitorService extends Service {
                             "+" + Stats.fmt(sum) + " en 30 secondes");
                 }
             }
-        }
-    }
-
-    private void checkPlan(long now) {
-        float gb = sp.getFloat("plan_gb", 0f);
-        if (gb <= 0) return;
-        int day = sp.getInt("plan_day", 1);
-        long start = Stats.cycleStart(day);
-        long used = Stats.deviceTotal(nsm, ConnectivityManager.TYPE_MOBILE, start, now + 60000);
-        double limit = gb * 1024.0 * 1024.0 * 1024.0;
-        double pct = used / limit;
-        if (pct >= 1.0 && sp.getLong("sent100", 0) != start) {
-            sp.edit().putLong("sent100", start).putLong("sent80", start).apply();
-            sendAlert(51, "⚠ Forfait mobile épuisé",
-                    "Tu as utilisé " + Stats.fmt(used) + " sur " + Stats.fmtGb(gb));
-        } else if (pct >= 0.8 && pct < 1.0 && sp.getLong("sent80", 0) != start) {
-            sp.edit().putLong("sent80", start).apply();
-            sendAlert(50, "Forfait mobile à " + (int) (pct * 100) + " %",
-                    "Tu as utilisé " + Stats.fmt(used) + " sur " + Stats.fmtGb(gb));
         }
     }
 

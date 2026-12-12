@@ -197,6 +197,13 @@ final class Stats {
         return String.format(Locale.US, "%.2f Go", m / 1024.0);
     }
 
+    /** Vitesse : jamais en octets bruts (0 Ko/s plutôt que 0 o/s). */
+    static String fmtSpeed(long b) {
+        if (b <= 0) return "0 Ko/s";
+        if (b < 1024) return "< 1 Ko/s";
+        return fmt(b) + "/s";
+    }
+
     static String fmtGb(float gb) {
         if (gb == (int) gb) return ((int) gb) + " Go";
         return String.format(Locale.US, "%.1f Go", gb);

@@ -23,9 +23,9 @@
         android:layout_height="wrap_content"
         android:maxLines="1"
         android:paddingTop="4dp"
-        android:text="↓ 0 o/s   ↑ 0 o/s"
+        android:text="Rec. 0 Ko/s  ·  Env. 0 Ko/s"
         android:textColor="#EAF0F7"
-        android:textSize="17sp"
+        android:textSize="14sp"
         android:textStyle="bold" />
 
     <TextView
