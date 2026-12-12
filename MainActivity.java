@@ -17,6 +17,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -72,17 +73,22 @@ public class MainActivity extends Activity {
         long total() { return mob + wifi; }
     }
 
+    private long lastRender = 0;
+
     private final Runnable refreshLive = new Runnable() {
         @Override
         public void run() {
-            liveSpeed.setText(prefs.getString("now_speed", "0 o/s"));
-            liveApps.setText(prefs.getString("now_apps", "En attente d'activité…"));
-            String log = prefs.getString("log", "");
-            if (!log.equals(lastLog)) {
+            liveSpeed.setText(MonitorService.nowSpeed);
+            liveApps.setText(MonitorService.nowApps);
+            String log = MonitorService.logText;
+            if (log.isEmpty()) log = prefs.getString("log", "");
+            long t = SystemClock.uptimeMillis();
+            if (!log.equals(lastLog) && t - lastRender >= 600) {
                 lastLog = log;
+                lastRender = t;
                 renderLive(log);
             }
-            handler.postDelayed(this, 2000);
+            handler.postDelayed(this, 300);
         }
     };
 
@@ -270,7 +276,7 @@ public class MainActivity extends Activity {
         ll.setPadding(dp(8), 0, 0, 0);
         lh.addView(ll);
         live.addView(lh);
-        liveSpeed = tv("0 o/s", 32, TXT, true);
+        liveSpeed = tv("↓ 0 o/s   ↑ 0 o/s", 22, TXT, true);
         live.addView(liveSpeed);
         liveApps = tv("En attente d'activité…", 14, MUTED, false);
         live.addView(liveApps);
@@ -455,8 +461,10 @@ public class MainActivity extends Activity {
             if (p.length < 5) continue;
             if (count >= 10) break;
             int uid;
+            long bytes;
             try {
                 uid = Integer.parseInt(p[1]);
+                bytes = Long.parseLong(p[3]);
             } catch (Exception e) {
                 continue;
             }
@@ -476,7 +484,7 @@ public class MainActivity extends Activity {
             mp.leftMargin = dp(12);
             item.addView(mid, mp);
 
-            item.addView(tv(p[3], 14, mobile ? MOB : WIFI, true));
+            item.addView(tv("+" + Stats.fmt(bytes), 14, mobile ? MOB : WIFI, true));
             liveBox.addView(item);
             count++;
         }
