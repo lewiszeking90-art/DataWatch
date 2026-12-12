@@ -34,7 +34,7 @@
         android:layout_height="wrap_content"
         android:maxLines="1"
         android:paddingTop="2dp"
-        android:text="Aujourd'hui"
+        android:text="Aujourd’hui"
         android:textColor="#8795A8"
         android:textSize="12sp" />
 </LinearLayout>

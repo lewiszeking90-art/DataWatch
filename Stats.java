@@ -22,6 +22,8 @@ final class Stats {
 
     private Stats() {}
 
+    // ------------------------------------------------------------ Autorisation
+
     static boolean hasAccess(Context c) {
         AppOpsManager ops = (AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
         int mode = ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
@@ -33,6 +35,8 @@ final class Stats {
         return mode == AppOpsManager.MODE_ALLOWED;
     }
 
+    // ------------------------------------------------------------ Dates
+
     static long startOfDay() {
         Calendar c = Calendar.getInstance();
         c.set(Calendar.HOUR_OF_DAY, 0);
@@ -42,7 +46,44 @@ final class Stats {
         return c.getTimeInMillis();
     }
 
-    /** uid -> [mobileRx, mobileTx, wifiRx, wifiTx] */
+    static long hourStart(long t) {
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(t);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        return c.getTimeInMillis();
+    }
+
+    /** Début du cycle de forfait en cours (jour de renouvellement 1..28). */
+    static long cycleStart(int day) {
+        Calendar c = Calendar.getInstance();
+        if (day > c.get(Calendar.DAY_OF_MONTH)) c.add(Calendar.MONTH, -1);
+        int max = c.getActualMaximum(Calendar.DAY_OF_MONTH);
+        c.set(Calendar.DAY_OF_MONTH, Math.min(day, max));
+        c.set(Calendar.HOUR_OF_DAY, 0);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        return c.getTimeInMillis();
+    }
+
+    static long cycleEnd(int day) {
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(cycleStart(day));
+        c.set(Calendar.DAY_OF_MONTH, 1);
+        c.add(Calendar.MONTH, 1);
+        int max = c.getActualMaximum(Calendar.DAY_OF_MONTH);
+        c.set(Calendar.DAY_OF_MONTH, Math.min(day, max));
+        return c.getTimeInMillis();
+    }
+
+    // ------------------------------------------------------------ Statistiques
+
+    /**
+     * uid -> [mobile premier plan, mobile arrière-plan, wifi premier plan, wifi arrière-plan]
+     * (octets reçus + envoyés)
+     */
     static Map<Integer, long[]> query(NetworkStatsManager nsm, long start, long end) {
         Map<Integer, long[]> out = new HashMap<>();
         collect(nsm, ConnectivityManager.TYPE_MOBILE, start, end, out, 0);
@@ -63,13 +104,45 @@ final class Stats {
                     v = new long[4];
                     out.put(b.getUid(), v);
                 }
-                v[off] += b.getRxBytes();
-                v[off + 1] += b.getTxBytes();
+                int slot = b.getState() == NetworkStats.Bucket.STATE_FOREGROUND ? 0 : 1;
+                v[off + slot] += b.getRxBytes() + b.getTxBytes();
             }
         } catch (Exception ignored) {
         } finally {
             if (stats != null) stats.close();
         }
+    }
+
+    /** Total de l'appareil (tous usages) sur une période, pour un type de réseau. */
+    static long deviceTotal(NetworkStatsManager nsm, int type, long start, long end) {
+        try {
+            NetworkStats.Bucket b = nsm.querySummaryForDevice(type, null, start, end);
+            return b.getRxBytes() + b.getTxBytes();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    static long mob(long[] v) { return v[0] + v[1]; }
+
+    static long wifi(long[] v) { return v[2] + v[3]; }
+
+    static long fg(long[] v) { return v[0] + v[2]; }
+
+    static long bg(long[] v) { return v[1] + v[3]; }
+
+    static long total(long[] v) { return v[0] + v[1] + v[2] + v[3]; }
+
+    // ------------------------------------------------------------ Applications
+
+    static String pkg(Context ctx, int uid) {
+        if (uid < 10000) return null;
+        try {
+            String[] pk = ctx.getPackageManager().getPackagesForUid(uid);
+            if (pk != null && pk.length > 0) return pk[0];
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     static String label(Context ctx, int uid) {
@@ -113,6 +186,8 @@ final class Stats {
         return pm.getDefaultActivityIcon();
     }
 
+    // ------------------------------------------------------------ Format
+
     static String fmt(long b) {
         if (b < 1024) return b + " o";
         double k = b / 1024.0;
@@ -120,5 +195,10 @@ final class Stats {
         double m = k / 1024.0;
         if (m < 1024) return String.format(Locale.US, "%.1f Mo", m);
         return String.format(Locale.US, "%.2f Go", m / 1024.0);
+    }
+
+    static String fmtGb(float gb) {
+        if (gb == (int) gb) return ((int) gb) + " Go";
+        return String.format(Locale.US, "%.1f Go", gb);
     }
 }

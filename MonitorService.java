@@ -10,10 +10,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
 import android.net.TrafficStats;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -28,21 +30,26 @@ import java.util.Map;
 
 public class MonitorService extends Service {
 
-    // Valeurs lues directement par l'écran (même processus) -> affichage instantané
+    // Valeurs lues directement par l'écran et le widget (même processus)
     static volatile String nowSpeed = "↓ 0 o/s   ↑ 0 o/s";
     static volatile String nowApps = "En attente d'activité…";
     static volatile String logText = "";
+    static volatile long todayMobB = 0;
+    static volatile long todayWifiB = 0;
 
     static final String CH_MON = "dw_monitor";
     static final String CH_ALERT = "dw_alert";
     private static final int ID_MON = 1;
 
-    private static final long TICK_MS = 500;            // vitesse mesurée 2 fois par seconde
-    private static final long BURST_BYTES = 20 * 1024;  // au-delà : on identifie l'app tout de suite
-    private static final long IDLE_QUERY_MS = 3000;     // sinon : identification toutes les 3 s
+    private static final long TICK_MS = 500;            // écran allumé : 2 mesures par seconde
+    private static final long TICK_OFF_MS = 2000;       // écran éteint : 1 mesure toutes les 2 s
+    private static final long BURST_BYTES = 20 * 1024;  // gros trafic : on identifie l'app tout de suite
+    private static final long IDLE_QUERY_MS = 3000;
     private static final long MERGE_MS = 5000;
     private static final long NOTIF_MS = 1000;
     private static final long SAVE_MS = 2000;
+    private static final long WIDGET_MS = 5000;
+    private static final long PLAN_MS = 60000;
     private static final long WINDOW_MS = 30000;
     private static final long COOLDOWN_MS = 120000;
 
@@ -58,24 +65,23 @@ public class MonitorService extends Service {
     private NetworkStatsManager nsm;
     private SharedPreferences sp;
     private NotificationManager nm;
+    private PowerManager pwr;
+    private PowerManager.WakeLock wakeLock;
     private boolean running = false;
     private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm:ss", Locale.US);
 
-    // Vitesse globale
     private long prevRx = -1, prevTx = -1, prevTick = 0;
     private long lastActive = 0;
     private String lastApps = "";
 
-    // Identification par application
     private Map<Integer, long[]> prev = null;
     private long prevQuery = 0;
-    private long todayMob = 0, todayWifi = 0;
 
     private final LinkedList<Entry> entries = new LinkedList<>();
     private final Map<Integer, LinkedList<long[]>> windows = new HashMap<>();
     private final Map<Integer, Long> lastAlert = new HashMap<>();
 
-    private long lastNotif = 0, lastSave = 0;
+    private long lastNotif = 0, lastSave = 0, lastWidget = 0, lastPlan = 0;
     private boolean dirty = false;
     private String lastNotifTitle = "", lastNotifText = "";
 
@@ -87,7 +93,8 @@ public class MonitorService extends Service {
                 step();
             } catch (Exception ignored) {
             }
-            h.postDelayed(this, TICK_MS);
+            boolean on = pwr == null || pwr.isInteractive();
+            h.postDelayed(this, on ? TICK_MS : TICK_OFF_MS);
         }
     };
 
@@ -96,6 +103,7 @@ public class MonitorService extends Service {
         super.onCreate();
         nsm = (NetworkStatsManager) getSystemService(Context.NETWORK_STATS_SERVICE);
         nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        pwr = (PowerManager) getSystemService(Context.POWER_SERVICE);
         sp = getSharedPreferences("dw", MODE_PRIVATE);
 
         nm.createNotificationChannel(new NotificationChannel(CH_MON, "Surveillance",
@@ -132,15 +140,42 @@ public class MonitorService extends Service {
         running = false;
         if (h != null) h.removeCallbacksAndMessages(null);
         if (thread != null) thread.quitSafely();
+        releaseWakeLock();
         sp.edit().putString("log", logText).apply();
         nowSpeed = "↓ 0 o/s   ↑ 0 o/s";
         nowApps = "Surveillance arrêtée";
+        DataWidget.push(this);
         super.onDestroy();
     }
 
     @Override
     public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    // ------------------------------------------------------------ Veille
+
+    private void applyWakeLock() {
+        boolean want = sp.getBoolean("keep_awake", false);
+        if (want && wakeLock == null) {
+            try {
+                wakeLock = pwr.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "datawatch:monitor");
+                wakeLock.setReferenceCounted(false);
+                wakeLock.acquire();
+            } catch (Exception e) {
+                wakeLock = null;
+            }
+        } else if (!want && wakeLock != null) {
+            releaseWakeLock();
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Exception ignored) {
+        }
+        wakeLock = null;
     }
 
     // ------------------------------------------------------------ Notifications
@@ -162,23 +197,24 @@ public class MonitorService extends Service {
                 .build();
     }
 
-    private void sendAlert(int uid, long bytes) {
+    private void sendAlert(int id, String title, String text) {
         Notification n = new Notification.Builder(this, CH_ALERT)
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("⚠ " + Stats.label(this, uid) + " utilise la connexion")
-                .setContentText("+" + Stats.fmt(bytes) + " en 30 secondes")
+                .setContentTitle(title)
+                .setContentText(text)
                 .setAutoCancel(true)
                 .setContentIntent(openApp())
                 .build();
-        nm.notify(100 + (uid & 0xFFFF), n);
+        nm.notify(id, n);
     }
 
     // ------------------------------------------------------------ Boucle rapide
 
     private void step() {
         long now = System.currentTimeMillis();
+        applyWakeLock();
 
-        // 1) Vitesse instantanée (compteurs du système, lecture très légère)
+        // 1) Vitesse instantanée (compteurs du système, très léger)
         long rx = TrafficStats.getTotalRxBytes();
         long tx = TrafficStats.getTotalTxBytes();
         long delta = 0;
@@ -194,7 +230,7 @@ public class MonitorService extends Service {
         prevTx = tx;
         prevTick = now;
 
-        // 2) Identification de l'application : tout de suite si gros trafic, sinon toutes les 3 s
+        // 2) Identification de l'application
         if (delta >= BURST_BYTES || now - prevQuery >= IDLE_QUERY_MS) {
             attribute(now);
         }
@@ -202,10 +238,10 @@ public class MonitorService extends Service {
         boolean recent = now - lastActive <= 3000 && !lastApps.isEmpty();
         nowApps = recent ? lastApps : "Aucun trafic détecté";
 
-        // 3) Notification permanente (1 fois par seconde au maximum)
+        // 3) Notification permanente
         if (now - lastNotif >= NOTIF_MS) {
             String title = recent ? nowSpeed + "  —  " + lastApps : "Aucun trafic détecté";
-            String text = "Aujourd'hui : mobile " + Stats.fmt(todayMob) + " · Wi-Fi " + Stats.fmt(todayWifi);
+            String text = "Aujourd'hui : mobile " + Stats.fmt(todayMobB) + " · Wi-Fi " + Stats.fmt(todayWifiB);
             if (!title.equals(lastNotifTitle) || !text.equals(lastNotifText)) {
                 nm.notify(ID_MON, buildMonitorNotif(title, text));
                 lastNotifTitle = title;
@@ -214,7 +250,19 @@ public class MonitorService extends Service {
             lastNotif = now;
         }
 
-        // 4) Sauvegarde du journal (au maximum toutes les 2 s)
+        // 4) Widget
+        if (now - lastWidget >= WIDGET_MS) {
+            DataWidget.push(this);
+            lastWidget = now;
+        }
+
+        // 5) Forfait
+        if (now - lastPlan >= PLAN_MS) {
+            checkPlan(now);
+            lastPlan = now;
+        }
+
+        // 6) Sauvegarde du journal
         if (dirty && now - lastSave >= SAVE_MS) {
             sp.edit().putString("log", logText).apply();
             lastSave = now;
@@ -227,19 +275,19 @@ public class MonitorService extends Service {
 
         long mobAll = 0, wifiAll = 0;
         for (long[] c : cur.values()) {
-            mobAll += c[0] + c[1];
-            wifiAll += c[2] + c[3];
+            mobAll += Stats.mob(c);
+            wifiAll += Stats.wifi(c);
         }
-        todayMob = mobAll;
-        todayWifi = wifiAll;
+        todayMobB = mobAll;
+        todayWifiB = wifiAll;
 
         if (prev != null) {
             List<long[]> ds = new ArrayList<>(); // uid, delta, mobDelta, wifiDelta
             for (Map.Entry<Integer, long[]> e : cur.entrySet()) {
                 long[] c = e.getValue();
                 long[] p = prev.get(e.getKey());
-                long dm = (c[0] + c[1]) - (p == null ? 0 : p[0] + p[1]);
-                long dw = (c[2] + c[3]) - (p == null ? 0 : p[2] + p[3]);
+                long dm = Stats.mob(c) - (p == null ? 0 : Stats.mob(p));
+                long dw = Stats.wifi(c) - (p == null ? 0 : Stats.wifi(p));
                 if (dm < 0) dm = 0;
                 if (dw < 0) dw = 0;
                 if (dm + dw > 0) ds.add(new long[]{e.getKey(), dm + dw, dm, dw});
@@ -248,7 +296,6 @@ public class MonitorService extends Service {
 
             checkAlerts(now, ds);
 
-            // Noms des applications actives + journal
             StringBuilder names = new StringBuilder();
             int shown = 0, logged = 0;
             for (long[] r : ds) {
@@ -273,6 +320,8 @@ public class MonitorService extends Service {
         prev = cur;
         prevQuery = now;
     }
+
+    // ------------------------------------------------------------ Alertes
 
     private void checkAlerts(long now, List<long[]> ds) {
         for (long[] r : ds) {
@@ -300,9 +349,31 @@ public class MonitorService extends Service {
                 Long last = lastAlert.get(e.getKey());
                 if (last == null || now - last > COOLDOWN_MS) {
                     lastAlert.put(e.getKey(), now);
-                    sendAlert(e.getKey(), sum);
+                    int uid = e.getKey();
+                    sendAlert(100 + (uid & 0xFFFF),
+                            "⚠ " + Stats.label(this, uid) + " utilise la connexion",
+                            "+" + Stats.fmt(sum) + " en 30 secondes");
                 }
             }
+        }
+    }
+
+    private void checkPlan(long now) {
+        float gb = sp.getFloat("plan_gb", 0f);
+        if (gb <= 0) return;
+        int day = sp.getInt("plan_day", 1);
+        long start = Stats.cycleStart(day);
+        long used = Stats.deviceTotal(nsm, ConnectivityManager.TYPE_MOBILE, start, now + 60000);
+        double limit = gb * 1024.0 * 1024.0 * 1024.0;
+        double pct = used / limit;
+        if (pct >= 1.0 && sp.getLong("sent100", 0) != start) {
+            sp.edit().putLong("sent100", start).putLong("sent80", start).apply();
+            sendAlert(51, "⚠ Forfait mobile épuisé",
+                    "Tu as utilisé " + Stats.fmt(used) + " sur " + Stats.fmtGb(gb));
+        } else if (pct >= 0.8 && pct < 1.0 && sp.getLong("sent80", 0) != start) {
+            sp.edit().putLong("sent80", start).apply();
+            sendAlert(50, "Forfait mobile à " + (int) (pct * 100) + " %",
+                    "Tu as utilisé " + Stats.fmt(used) + " sur " + Stats.fmtGb(gb));
         }
     }
 
