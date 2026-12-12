@@ -25,12 +25,15 @@ jobs:
       - name: Organiser les fichiers du projet
         run: |
           mkdir -p app/src/main/java/com/datawatch/app
+          mkdir -p app/src/main/res/drawable app/src/main/res/layout app/src/main/res/xml app/src/main/res/mipmap-anydpi-v26
           mv *.java app/src/main/java/com/datawatch/app/
           mv AndroidManifest.xml app/src/main/AndroidManifest.xml
           mv app-build.gradle app/build.gradle
-          mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
           mv ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
-          mv ic_launcher_background.xml ic_launcher_foreground.xml ic_logo.xml ic_stat.xml app/src/main/res/drawable/
+          mv widget_layout.xml app/src/main/res/layout/
+          mv widget_info.xml app/src/main/res/xml/
+          mv widget_bg.xml app/src/main/res/drawable/
+          mv ic_*.xml app/src/main/res/drawable/
 
       - uses: gradle/actions/setup-gradle@v4
         with:
